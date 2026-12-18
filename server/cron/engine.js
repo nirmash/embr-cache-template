@@ -6,6 +6,7 @@ const TRIGGER_PREFIX = 'cron:trigger:';
 const JOB_PREFIX = 'cron:job:';
 const LOG_PREFIX = 'cron:log:';
 const MAX_LOG_ENTRIES = 20;
+const expirationChannel = `__keyevent@${redis.options.db}__:expired`;
 
 async function executeJob(jobId) {
   const job = await redis.hgetall(JOB_PREFIX + jobId);
@@ -98,16 +99,20 @@ async function restoreJobs() {
 }
 
 function startEngine() {
-  redisSub.subscribe('__keyevent@0__:expired');
+  redisSub.subscribe(expirationChannel).catch(err => {
+    console.error('Cron subscription failed:', err.message);
+  });
   redisSub.on('message', (channel, expiredKey) => {
-    if (channel === '__keyevent@0__:expired') {
-      handleExpiration(expiredKey);
+    if (channel === expirationChannel) {
+      handleExpiration(expiredKey).catch(err => {
+        console.error('Cron expiration handler failed:', err.message);
+      });
     }
   });
 
   restoreJobs().then(() => {
     console.log('Cron engine started');
-  });
+  }).catch(err => console.error('Cron engine startup failed:', err.message));
 }
 
 module.exports = { startEngine, scheduleJob, executeJob, TRIGGER_PREFIX, JOB_PREFIX, LOG_PREFIX };

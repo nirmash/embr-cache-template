@@ -201,6 +201,18 @@ function CacheExplorer() {
 
 export default function App() {
   const [stats, setStats] = useState({ usedMemory: '0', peakMemory: '0', connectedClients: 0, leaderboardSize: 0 });
+  const [adminFeaturesEnabled, setAdminFeaturesEnabled] = useState(false);
+  const [featureError, setFeatureError] = useState('');
+
+  useEffect(() => {
+    fetch('/api/features')
+      .then(res => {
+        if (!res.ok) throw new Error('Could not load feature configuration');
+        return res.json();
+      })
+      .then(data => setAdminFeaturesEnabled(data.adminFeaturesEnabled))
+      .catch(err => setFeatureError(err.message));
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -214,7 +226,7 @@ export default function App() {
   return (
     <div className="app">
       <div className="header">
-        <div><h1>PulseBoard</h1><p>Real-time dashboard powered by Embr Cache (Valkey/Redis)</p></div>
+        <div><h1>PulseBoard</h1><p>Real-time Redis/Valkey dashboard on App Service Builder</p></div>
       </div>
 
       <div className="stats-bar">
@@ -231,8 +243,12 @@ export default function App() {
 
       <div className="full-panels">
         <CacheExplorer />
-        <CronJobs />
-        <RedisCli />
+        {adminFeaturesEnabled ? <><CronJobs /><RedisCli /></> : (
+          <div className="panel">
+            <h2>Cron Engine / Redis CLI</h2>
+            <p>{featureError || 'Privileged demos are disabled by default. See the README for trusted local use.'}</p>
+          </div>
+        )}
       </div>
     </div>
   );

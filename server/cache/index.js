@@ -1,15 +1,44 @@
 const Redis = require('ioredis');
+const { readConfig } = require('./config');
+const { createManagedIdentityAuth } = require('./managedIdentity');
 
-const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
-
-const redis = new Redis(redisUrl);
+const config = readConfig();
+const redisOptions = { connectTimeout: 5000, commandTimeout: 5000, maxRetriesPerRequest: 1 };
+const managedOptions = {
+  ...redisOptions, host: config.host, port: config.port,
+  tls: { servername: config.host }, lazyConnect: true,
+};
+const redis = config.mode === 'url'
+  ? new Redis(config.url, redisOptions)
+  : new Redis(managedOptions);
 redis.on('error', (err) => console.error('Redis error:', err.message));
 
 // Dedicated subscriber connection for keyspace notifications
-const redisSub = new Redis(redisUrl);
+const redisSub = config.mode === 'url'
+  ? new Redis(config.url, { ...redisOptions, lazyConnect: true })
+  : new Redis(managedOptions);
 redisSub.on('error', (err) => console.error('Redis sub error:', err.message));
 
+async function initializeCache() {
+  if (config.mode === 'url') return;
+  const { ManagedIdentityCredential } = require('@azure/identity');
+  const auth = createManagedIdentityAuth({
+    redis, credential: new ManagedIdentityCredential(), username: config.username,
+  });
+  try {
+    await auth.start();
+  } catch (err) {
+    auth.stop();
+    redis.disconnect();
+    throw err;
+  }
+}
+
 async function enableKeyspaceNotifications() {
+  if (process.env.REDIS_CONFIGURE_NOTIFICATIONS !== 'true') {
+    console.log('Cron requires notify-keyspace-events=Ex on Redis; automatic CONFIG SET is disabled');
+    return;
+  }
   try {
     await redis.config('SET', 'notify-keyspace-events', 'Ex');
   } catch (err) {
@@ -49,4 +78,4 @@ async function seedDemoData() {
   }
 }
 
-module.exports = { redis, redisSub, seedDemoData, enableKeyspaceNotifications };
+module.exports = { redis, redisSub, initializeCache, seedDemoData, enableKeyspaceNotifications };
