@@ -62,12 +62,21 @@ cache configuration rather than silently using localhost.
 
 [`infra/main.bicep`](infra/main.bicep) creates a **new** Builder app with a
 system-assigned identity, a dedicated Azure Managed Redis instance and a
-`managedRedis` Connection. It uses Balanced B0, no high availability, TLS 1.2,
-port 10000, disabled access keys and the **NoCluster** policy supported by this
+`managedRedis` Connection. Redis defaults to Balanced B0 in West US 2, with no
+high availability, TLS 1.2, port 10000, disabled access keys and the **NoCluster** policy supported by this
 single-endpoint ioredis client. The Redis endpoint has public network access;
 access still requires TLS and the selected app identity. There is no private
 networking setup or automatic larger-SKU fallback. Review pricing and available
-B0 capacity before creating these billable development/test resources.
+cache capacity before creating these billable development/test resources.
+
+Builder remains in **West US 2**. Redis has independent optional `cacheLocation`
+and `cacheSku` parameters. If what-if reports `CacheCapacityUnavailable`, choose
+another cache region (for example `CACHE_LOCATION=westus3`) or SKU (for example
+`CACHE_SKU=Balanced_B1`) after checking capacity and pricing. These examples do
+not guarantee availability. The Connection and `redisHost` output read the
+cache's actual hostname rather than constructing one from the Builder region,
+so no host/mapping change is needed for a cross-region cache. Verify runtime
+access after deployment and account for cross-region latency and egress costs.
 
 The Redis data-policy assignment permits the dashboard commands and only the
 `leaderboard`, `counter:*` and `demo:*` keys. It does not grant cron, raw-console
@@ -87,6 +96,8 @@ RESOURCE_GROUP='<existing-devtest-resource-group>'
 APP='<new-builder-app-name>'
 CACHE='<new-managed-redis-name>'
 LOCATION=westus2
+CACHE_LOCATION=westus2  # Optional: e.g. westus3 if capacity is available there.
+CACHE_SKU=Balanced_B0  # Optional: e.g. Balanced_B1 after reviewing pricing.
 REPOSITORY=nirmash/embr-cache-template
 BRANCH=copilot/pulseboard-builder-migration
 
@@ -94,6 +105,7 @@ az deployment group what-if \
   --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep \
   --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
+    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" \
     repository="$REPOSITORY" branch="$BRANCH"
 
 # Run only after reviewing the planned resources, costs and permissions.
@@ -101,6 +113,7 @@ az deployment group create \
   --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep \
   --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
+    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" \
     repository="$REPOSITORY" branch="$BRANCH"
 ```
 

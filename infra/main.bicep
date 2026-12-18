@@ -9,6 +9,12 @@ param cacheName string
 @allowed(['westus2'])
 param location string = 'westus2'
 
+@description('Redis region, independent of the Builder app region. Check capacity and cross-region costs before choosing.')
+param cacheLocation string = 'westus2'
+
+@description('Azure Managed Redis SKU. Check capacity and pricing; no automatic larger-SKU fallback.')
+param cacheSku string = 'Balanced_B0'
+
 @description('Source to authorize separately after provisioning; no GitHub credentials belong in this template.')
 param repository string = 'nirmash/embr-cache-template'
 
@@ -17,13 +23,13 @@ param branch string = 'copilot/pulseboard-builder-migration'
 
 resource cache 'Microsoft.Cache/redisEnterprise@2026-09-01' = {
   name: cacheName
-  location: location
+  location: cacheLocation
   tags: {
     sample: 'pulseboard-builder'
     environment: 'devtest'
   }
   sku: {
-    name: 'Balanced_B0'
+    name: cacheSku
   }
   properties: {
     highAvailability: 'Disabled'
