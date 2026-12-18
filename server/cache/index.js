@@ -1,29 +1,38 @@
 const Redis = require('ioredis');
+const { readConfig } = require('./config');
+const { createManagedIdentityAuth } = require('./managedIdentity');
 
-if (process.env.NODE_ENV === 'production' && !process.env.REDIS_URL) {
-  throw new Error('REDIS_URL is required in production; configure a dedicated Redis/Valkey instance');
-}
-const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
-let parsedUrl;
-try {
-  parsedUrl = new URL(redisUrl);
-} catch {
-  throw new Error('REDIS_URL must be a valid Redis connection URL');
-}
-if (!['redis:', 'rediss:'].includes(parsedUrl.protocol)) {
-  throw new Error('REDIS_URL must use redis:// or rediss://');
-}
-if (!['localhost', '127.0.0.1', '[::1]'].includes(parsedUrl.hostname) && parsedUrl.protocol !== 'rediss:') {
-  throw new Error('Remote Redis connections require TLS (rediss://)');
-}
-
+const config = readConfig();
 const redisOptions = { connectTimeout: 5000, commandTimeout: 5000, maxRetriesPerRequest: 1 };
-const redis = new Redis(redisUrl, redisOptions);
+const managedOptions = {
+  ...redisOptions, host: config.host, port: config.port,
+  tls: { servername: config.host }, lazyConnect: true,
+};
+const redis = config.mode === 'url'
+  ? new Redis(config.url, redisOptions)
+  : new Redis(managedOptions);
 redis.on('error', (err) => console.error('Redis error:', err.message));
 
 // Dedicated subscriber connection for keyspace notifications
-const redisSub = new Redis(redisUrl, { ...redisOptions, lazyConnect: true });
+const redisSub = config.mode === 'url'
+  ? new Redis(config.url, { ...redisOptions, lazyConnect: true })
+  : new Redis(managedOptions);
 redisSub.on('error', (err) => console.error('Redis sub error:', err.message));
+
+async function initializeCache() {
+  if (config.mode === 'url') return;
+  const { ManagedIdentityCredential } = require('@azure/identity');
+  const auth = createManagedIdentityAuth({
+    redis, credential: new ManagedIdentityCredential(), username: config.username,
+  });
+  try {
+    await auth.start();
+  } catch (err) {
+    auth.stop();
+    redis.disconnect();
+    throw err;
+  }
+}
 
 async function enableKeyspaceNotifications() {
   if (process.env.REDIS_CONFIGURE_NOTIFICATIONS !== 'true') {
@@ -69,4 +78,4 @@ async function seedDemoData() {
   }
 }
 
-module.exports = { redis, redisSub, seedDemoData, enableKeyspaceNotifications };
+module.exports = { redis, redisSub, initializeCache, seedDemoData, enableKeyspaceNotifications };

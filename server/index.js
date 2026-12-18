@@ -1,7 +1,7 @@
 const express = require('express');
 const path = require('path');
 const errorHandler = require('./middleware/errorHandler');
-const { seedDemoData, enableKeyspaceNotifications } = require('./cache');
+const { initializeCache, seedDemoData, enableKeyspaceNotifications } = require('./cache');
 const { startEngine } = require('./cron/engine');
 
 const app = express();
@@ -39,7 +39,7 @@ app.get('*', (req, res, next) => {
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, '0.0.0.0', async () => {
+initializeCache().then(() => app.listen(PORT, '0.0.0.0', async () => {
   console.log('PulseBoard running on port ' + PORT);
   await seedDemoData();
   console.log('Demo data seeded into cache');
@@ -48,4 +48,7 @@ app.listen(PORT, '0.0.0.0', async () => {
     await enableKeyspaceNotifications();
     startEngine();
   }
+})).catch(err => {
+  console.error('Cache initialization failed:', err.message);
+  process.exitCode = 1;
 });

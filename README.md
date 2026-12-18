@@ -56,13 +56,125 @@ There is deliberately no static `output` field. Express serves `dist`, handles
 SPA fallback and keeps `/api/*` and `/health` on the same origin. Vite and its
 React build plugin are development dependencies, not runtime requirements.
 The startup command sets `NODE_ENV=production`, which requires an explicit
-`REDIS_URL` rather than silently using localhost.
+cache configuration rather than silently using localhost.
 
-### Connect a cache
+### Provision a new dev/test environment with Bicep
 
-Provisioning and deployment are separate actions; neither is performed by this
-repository. Use a **dedicated, disposable, reachable Redis/Valkey instance** with
-standard Redis protocol/password authentication and trusted TLS. Set `REDIS_URL`
+[`infra/main.bicep`](infra/main.bicep) creates a **new** Builder app with a
+system-assigned identity, a dedicated Azure Managed Redis instance and a
+`managedRedis` Connection. It uses Balanced B0, no high availability, TLS 1.2,
+port 10000, disabled access keys and the **NoCluster** policy supported by this
+single-endpoint ioredis client. The Redis endpoint has public network access;
+access still requires TLS and the selected app identity. There is no private
+networking setup or automatic larger-SKU fallback. Review pricing and available
+B0 capacity before creating these billable development/test resources.
+
+The Redis data-policy assignment permits the dashboard commands and only the
+`leaderboard`, `counter:*` and `demo:*` keys. It does not grant cron, raw-console
+administration or `CONFIG`. `INFO` and `KEYS` expose instance metadata, which is
+another reason to use only a dedicated disposable cache. The app scales from
+zero to one HTTP replica and keeps the platform idle timeout.
+
+Prerequisites: Azure CLI with Bicep support, an explicitly chosen subscription,
+an existing dev/test resource group, and permission to create Builder/Managed
+Redis resources, enable the app's managed identity and assign Redis data access.
+Use unique **new** app/cache names. Review the what-if; do not apply this template
+over an existing configured app or unrelated cache.
+
+```bash
+SUBSCRIPTION='<subscription-id>'
+RESOURCE_GROUP='<existing-devtest-resource-group>'
+APP='<new-builder-app-name>'
+CACHE='<new-managed-redis-name>'
+LOCATION=westus2
+REPOSITORY=nirmash/embr-cache-template
+BRANCH=copilot/pulseboard-builder-migration
+
+az deployment group what-if \
+  --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+  --template-file infra/main.bicep \
+  --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
+    repository="$REPOSITORY" branch="$BRANCH"
+
+# Run only after reviewing the planned resources, costs and permissions.
+az deployment group create \
+  --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+  --template-file infra/main.bicep \
+  --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
+    repository="$REPOSITORY" branch="$BRANCH"
+```
+
+**Provisioning is not source authorization or application deployment.** The
+template deliberately creates a source-free Builder resource and outputs the
+intended repository/branch without claiming to connect them. A fresh GitHub
+connection requires caller-bound GitHub authorization and App Service Builder
+GitHub App repository access; these cannot be supplied by a secret-free template.
+No token or credential is a template parameter or output.
+
+Follow the [template provisioning guide](https://builder.appservice.azure.com/docs/guides/provision-with-templates/)
+and [source-control guide](https://builder.appservice.azure.com/docs/guides/source-control/).
+With Builder CLI, Node.js 22+ and `gh` installed, check the installed command
+help before these separate steps. Reuse an existing sign-in where possible;
+complete GitHub App consent for the intended repository yourself.
+
+```bash
+builder login
+builder account show
+builder source login github
+REPOSITORY_ID="$(gh api "repos/$REPOSITORY" --jq .id)"
+builder app source connect github \
+  --name "$APP" --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+  --repository "$REPOSITORY" --repository-id "$REPOSITORY_ID" \
+  --branch "$BRANCH" --root-directory "."
+
+# A new GitHub connection defaults to automatic deployments. Keep this review
+# environment manual; omit this update only if you want later pushes to deploy.
+builder app update --name "$APP" --subscription "$SUBSCRIPTION" \
+  --resource-group "$RESOURCE_GROUP" --auto-deploy-enabled false
+
+builder app deploy --name "$APP" --subscription "$SUBSCRIPTION" \
+  --resource-group "$RESOURCE_GROUP"
+builder app show --name "$APP" --subscription "$SUBSCRIPTION" \
+  --resource-group "$RESOURCE_GROUP"
+```
+
+Wait for source integration to be `Configured` before deploying. Saving the
+Connection or creating the ARM resources does not prove runtime Redis access;
+allow identity/data-policy propagation, verify deployment completion and perform
+the app checks below. A failed operation is not permission to broaden grants or
+turn on key authentication.
+
+The template follows the
+[Builder ARM reference](https://builder.appservice.azure.com/docs/reference/arm-api/),
+[managed identity guide](https://builder.appservice.azure.com/docs/guides/managed-identity/),
+[Azure Managed Redis clustering guide](https://learn.microsoft.com/azure/redis/choose-clustering-policy)
+and [Entra authentication guide](https://learn.microsoft.com/azure/redis/entra-for-authentication).
+It uses the `2026-09-01-preview` Builder API and `2026-05-01-preview` Redis
+custom-ACL assignment API. Some Bicep releases lack Builder preview type metadata
+(BCP081); compilation alone cannot validate that provider's complete schema.
+Neither template deployment nor a hosted managed-identity connection has been
+executed as part of this repository change.
+
+### Connect an existing cache
+
+Prefer Builder's
+[managedRedis Connection](https://builder.appservice.azure.com/docs/guides/connect-to-services/)
+with a **system-assigned app identity**, matching the template. The app reads
+`REDIS_HOST`, `REDIS_PORT`, generated `REDIS_USERNAME` (the selected principal's
+object ID, not its client ID) and `REDIS_TLS=true` at server runtime only.
+It requests `https://redis.azure.com/.default` through `ManagedIdentityCredential`,
+checks the token principal against the Connection and renews Redis `AUTH` before
+expiry. Failed renewal is logged and a connection is closed if credentials expire.
+There is no developer credential-chain fallback, global `AZURE_CLIENT_ID`
+selection, build-time credential or stored token. User-assigned identity selection
+is not implemented in this sample.
+
+Remove `REDIS_URL` before using these mappings: mixed or incomplete configuration
+fails explicitly. Use NoCluster; this client does not implement OSS cluster
+discovery. The preview catalog's presence is not proof of qualified hosted access.
+
+For local development or an existing password-based Redis/Valkey instance,
+`REDIS_URL` remains available. Set it
 in Builder's Portal **Variables**, selecting **App runtime only** (never Build).
 Verify the saved target; if runtime-only variables are unavailable, do not put a
 credential in build-visible variables. Enter its value through the masked Portal
@@ -73,15 +185,8 @@ use the provider's actual endpoint/port and percent-encode credentials.
 Remote plaintext `redis://` URLs are rejected. TLS certificate verification is
 not disabled.
 
-Builder's [Connections](https://builder.appservice.azure.com/docs/guides/connect-to-services/)
-catalog also includes `managedRedis`. Prefer that route for an app implemented
-for its identity contract, subject to current Preview qualification. This
-sample's existing ioredis client uses a password URL, **not** the mapped
-`REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_TLS`/Entra-token contract.
-It does not acquire or refresh Entra tokens; do not paste a short-lived access
-token into `REDIS_URL` or assume adding a Connection adapts this client. The
-explicit TLS URL is the minimal existing-service configuration for this sample,
-not a claim that Builder provisions an embedded/managed cache.
+Never paste an Entra token into `REDIS_URL`; it will expire without this mode's
+managed-identity renewal. Neither mode implies an embedded Builder cache.
 
 The cache must allow `PING`, `INFO`, `EXISTS`, `GET`, `SET`, `SETEX`, `TTL`, `INCR`,
 `DEL`, `KEYS`, sorted-set operations and pipelines. The app uses `leaderboard`,
@@ -126,6 +231,10 @@ For **trusted local use only**, enable them explicitly:
 ENABLE_ADMIN_FEATURES=true REDIS_CONFIGURE_NOTIFICATIONS=true npm start
 ```
 
+These privileged features are supported only in URL mode. Managed-identity mode
+rejects this opt-in: the template intentionally does not grant cron/subscriber or
+administrative permissions, and this client only renews the primary connection.
+
 Do not enable these features on an anonymously accessible deployment. The Redis
 console's command blocklist is not a security boundary: permitted commands can
 still modify/delete data and cron definitions. Existing persisted jobs can execute
@@ -151,7 +260,10 @@ cron demo to one instance; it is not a reliable job service.
 |---|---|---|
 | `PORT` | `3000` | Express listening port; matches the manifest |
 | `NODE_ENV` | unset locally | Builder startup sets `production` |
-| `REDIS_URL` | `redis://127.0.0.1:6379` locally | Required in production; remote URLs must use `rediss://` |
+| `REDIS_URL` | `redis://127.0.0.1:6379` locally | URL mode; remote URLs must use `rediss://`; mutually exclusive with Connection mappings |
+| `REDIS_HOST`, `REDIS_PORT` | from Connection | Managed Redis host and TLS port (10000 in the template) |
+| `REDIS_USERNAME` | generated by Connection | System-assigned identity principal/object ID |
+| `REDIS_TLS` | from Connection | Must be `true` in managed-identity mode |
 | `ENABLE_ADMIN_FEATURES` | `false` | Explicit trusted-use opt-in for cron and raw Redis console |
 | `REDIS_CONFIGURE_NOTIFICATIONS` | `false` | Optional local `CONFIG SET`; used only when admin features are enabled |
 | `DESTINATION_DIR` | supplied by Builder | Required by `npm run build:builder` |
@@ -163,7 +275,9 @@ npm run build
 npm test
 ```
 
-The smoke tests start an isolated process and use a deliberately closed loopback
+Unit tests use fake credentials/timers to check identity selection, token renewal,
+reconnection credentials and expiry failures; they never request Azure tokens.
+The smoke tests start an isolated process and use a deliberately unavailable loopback
 Redis port; they check static/SPA serving, feature gates, URL validation and an
 unhealthy cache response without contacting any external service. For a local
 publication check, set `DESTINATION_DIR` to a new temporary directory and run
