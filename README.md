@@ -81,8 +81,8 @@ access after deployment and account for cross-region latency and egress costs.
 The Redis data-policy assignment permits the dashboard commands and only the
 `leaderboard`, `counter:*` and `demo:*` keys. It does not grant cron, raw-console
 administration or `CONFIG`. `INFO` and `KEYS` expose instance metadata, which is
-another reason to use only a dedicated disposable cache. The app scales from
-zero to one HTTP replica and keeps the platform idle timeout.
+another reason to use only a dedicated disposable cache. With no saved scaling
+policy, Builder defaults to zero to one HTTP replica and keeps the idle timeout.
 
 Prerequisites: Azure CLI with Bicep support, an explicitly chosen subscription,
 an existing dev/test resource group, and permission to create Builder/Managed
@@ -175,6 +175,8 @@ Prefer Builder's
 with a **system-assigned app identity**, matching the template. The app reads
 `REDIS_HOST`, `REDIS_PORT`, generated `REDIS_USERNAME` (the selected principal's
 object ID, not its client ID) and `REDIS_TLS=true` at server runtime only.
+The Connection's pending `username` value is intentionally empty: Builder
+resolves the selected identity's current principal ID during deployment.
 It requests `https://redis.azure.com/.default` through `ManagedIdentityCredential`,
 checks the token principal against the Connection and renews Redis `AUTH` before
 expiry. Failed renewal is logged and a connection is closed if credentials expire.

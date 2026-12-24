@@ -93,16 +93,6 @@ resource app 'Microsoft.Web/builderApps@2026-09-01-preview' = {
         }
       ]
     }
-    scaling: {
-      components: [
-        {
-          name: 'pulseboard'
-          minReplicas: 0
-          maxReplicas: 1
-          httpEnabled: true
-        }
-      ]
-    }
   }
 }
 
