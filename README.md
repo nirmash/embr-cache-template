@@ -90,6 +90,14 @@ Redis resources, enable the app's managed identity and assign Redis data access.
 Use unique **new** app/cache names. Review the what-if; do not apply this template
 over an existing configured app or unrelated cache.
 
+The template first creates the source-free app with its system identity, then
+grants that principal access to Redis and saves the Connection in a dependent
+nested deployment. The second app PUT repeats the system-assigned identity;
+it is intended only for the new app created by this template, not for updating
+an app that already has source, variables, other connections or user identities.
+Review partial deployment results before retrying: creating the app or cache can
+succeed even if a later identity or Connection operation fails.
+
 ```bash
 SUBSCRIPTION='<subscription-id>'
 RESOURCE_GROUP='<existing-devtest-resource-group>'

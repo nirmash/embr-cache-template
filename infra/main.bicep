@@ -58,42 +58,7 @@ resource app 'Microsoft.Web/builderApps@2026-09-01-preview' = {
   identity: {
     type: 'SystemAssigned'
   }
-  properties: {
-    versionConfiguration: {
-      connections: [
-        {
-          name: 'cache'
-          type: 'managedRedis'
-          resourceId: cache.id
-          managedIdentity: {
-            type: 'SystemAssigned'
-          }
-          settings: [
-            {
-              field: 'host'
-              value: cache.properties.hostName
-              environmentVariable: 'REDIS_HOST'
-            }
-            {
-              field: 'port'
-              value: string(database.properties.port)
-              environmentVariable: 'REDIS_PORT'
-            }
-            {
-              field: 'username'
-              value: ''
-              environmentVariable: 'REDIS_USERNAME'
-            }
-            {
-              field: 'tls'
-              value: 'true'
-              environmentVariable: 'REDIS_TLS'
-            }
-          ]
-        }
-      ]
-    }
-  }
+  properties: {}
 }
 
 resource access 'Microsoft.Cache/redisEnterprise/databases/accessPolicyAssignments@2026-05-01-preview' = {
@@ -106,6 +71,21 @@ resource access 'Microsoft.Cache/redisEnterprise/databases/accessPolicyAssignmen
       objectId: app.identity.principalId
     }
   }
+}
+
+module connection './redis-connection.bicep' = {
+  name: 'pulseboard-connection-${uniqueString(deployment().name)}'
+  params: {
+    appName: appName
+    location: location
+    cacheResourceId: cache.id
+    cacheHost: cache.properties.hostName
+    cachePort: string(database.properties.port)
+  }
+  dependsOn: [
+    app
+    access
+  ]
 }
 
 output appResourceId string = app.id
