@@ -6,6 +6,7 @@ const TRIGGER_PREFIX = 'cron:trigger:';
 const JOB_PREFIX = 'cron:job:';
 const LOG_PREFIX = 'cron:log:';
 const MAX_LOG_ENTRIES = 20;
+const expirationChannel = `__keyevent@${redis.options.db}__:expired`;
 
 async function executeJob(jobId) {
   const job = await redis.hgetall(JOB_PREFIX + jobId);
@@ -97,17 +98,34 @@ async function restoreJobs() {
   if (restored > 0) console.log(`Restored ${restored} cron trigger(s)`);
 }
 
-function startEngine() {
-  redisSub.subscribe('__keyevent@0__:expired');
+async function startEngine(onAvailabilityChange = () => {}) {
+  let started = false;
+  redisSub.on('close', () => {
+    if (started) onAvailabilityChange(false);
+  });
+  redisSub.on('ready', () => {
+    if (!started) return;
+    redisSub.subscribe(expirationChannel).then(() => {
+      onAvailabilityChange(redisSub.status === 'ready');
+    }).catch(err => {
+      onAvailabilityChange(false);
+      console.error('Cron subscription failed:', err.message);
+    });
+  });
   redisSub.on('message', (channel, expiredKey) => {
-    if (channel === '__keyevent@0__:expired') {
-      handleExpiration(expiredKey);
+    if (channel === expirationChannel) {
+      handleExpiration(expiredKey).catch(err => {
+        console.error('Cron expiration handler failed:', err.message);
+      });
     }
   });
 
-  restoreJobs().then(() => {
-    console.log('Cron engine started');
-  });
+  await redisSub.subscribe(expirationChannel);
+  await restoreJobs();
+  if (redisSub.status !== 'ready') throw new Error('Cron subscriber disconnected during startup');
+  started = true;
+  onAvailabilityChange(true);
+  console.log('Cron engine started');
 }
 
 module.exports = { startEngine, scheduleJob, executeJob, TRIGGER_PREFIX, JOB_PREFIX, LOG_PREFIX };

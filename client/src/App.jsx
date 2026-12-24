@@ -201,6 +201,28 @@ function CacheExplorer() {
 
 export default function App() {
   const [stats, setStats] = useState({ usedMemory: '0', peakMemory: '0', connectedClients: 0, leaderboardSize: 0 });
+  const [features, setFeatures] = useState({ redisCliEnabled: false, cronEnabled: false });
+  const [featureError, setFeatureError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await fetch('/api/features');
+        if (!res.ok) throw new Error('Could not load feature configuration');
+        const data = await res.json();
+        if (active) {
+          setFeatures(data);
+          setFeatureError('');
+        }
+      } catch (err) {
+        if (active) setFeatureError(err.message);
+      }
+    };
+    load();
+    const timer = setInterval(load, 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -214,7 +236,7 @@ export default function App() {
   return (
     <div className="app">
       <div className="header">
-        <div><h1>PulseBoard</h1><p>Real-time dashboard powered by Embr Cache (Valkey/Redis)</p></div>
+        <div><h1>PulseBoard</h1><p>Real-time Redis/Valkey dashboard on App Service Builder</p></div>
       </div>
 
       <div className="stats-bar">
@@ -231,8 +253,14 @@ export default function App() {
 
       <div className="full-panels">
         <CacheExplorer />
-        <CronJobs />
-        <RedisCli />
+        {features.cronEnabled && <CronJobs />}
+        {features.redisCliEnabled && <RedisCli />}
+        {(!features.cronEnabled || !features.redisCliEnabled) && (
+          <div className="panel">
+            <h2>Cron Engine / Redis CLI</h2>
+            <p>{featureError || `${!features.cronEnabled ? 'Cron is disabled or unavailable. ' : ''}${!features.redisCliEnabled ? 'Redis CLI is disabled. ' : ''}See the README for trusted use.`}</p>
+          </div>
+        )}
       </div>
     </div>
   );

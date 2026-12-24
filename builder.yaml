@@ -1,0 +1,11 @@
+components:
+  - name: pulseboard
+    role: web
+    platform: nodejs
+    platformVersion: "24"
+    path: /
+    build: npm ci --include=dev && npm run build:builder
+    run:
+      start: NODE_ENV=production node server/index.js
+      port: 3000
+      healthCheckPath: /health
