@@ -29,7 +29,8 @@ test('Connections mappings select managed identity and reject mixed/incomplete c
   ]) {
     assert.throws(() => readConfig({ ...mapped, ...override }), /managedRedis requires/);
   }
-  assert.throws(() => readConfig({ ...mapped, ENABLE_ADMIN_FEATURES: 'true' }), /Privileged demos require/);
+  assert.equal(readConfig({ ...mapped, ENABLE_ADMIN_FEATURES: 'true' }).mode, 'managed-identity');
+  assert.equal(readConfig({ ...mapped, ENABLE_REDIS_CLI: 'true', ENABLE_CRON_ENGINE: 'true' }).mode, 'managed-identity');
   assert.equal(readConfig({}).url, 'redis://127.0.0.1:6379');
   assert.throws(() => readConfig({ REDIS_URL: 'rediss://' }), /include a hostname/);
 });
@@ -71,6 +72,7 @@ function fixture() {
   return {
     auth, redis, credential, calls, errors, cancelled, scheduled,
     get pending() { return pending; },
+    now() { return clock; },
     advance(milliseconds) { clock += milliseconds; },
   };
 }
@@ -88,6 +90,27 @@ test('identity tokens authenticate startup, renew live AUTH and update reconnect
   assert.deepEqual(f.calls.at(-1), ['auth', principal, f.redis.options.password]);
   f.auth.stop();
   assert.ok(f.cancelled.includes(f.pending));
+});
+
+test('subscriber credentials can be renewed through a reconnect strategy', async () => {
+  const f = fixture();
+  const renewed = [];
+  const auth = createManagedIdentityAuth({
+    redis: f.redis, credential: f.credential, username: principal,
+    now: f.now,
+    reauthenticate: async (client, token) => renewed.push([client, token]),
+    schedule(callback) { f.callback = callback; return { unref() {} }; },
+  });
+  await auth.start();
+  const previous = f.redis.options.password;
+  f.advance(1000);
+  await f.callback();
+  assert.equal(renewed.length, 1);
+  assert.equal(renewed[0][0], f.redis);
+  assert.equal(renewed[0][1], f.redis.options.password);
+  assert.notEqual(f.redis.options.password, previous);
+  assert.ok(!f.calls.some(([name]) => name === 'auth'));
+  auth.stop();
 });
 
 test('identity mismatch or an expiring token cannot authenticate Redis', async () => {

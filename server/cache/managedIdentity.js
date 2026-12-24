@@ -2,6 +2,8 @@ const REDIS_SCOPE = 'https://redis.azure.com/.default';
 
 function createManagedIdentityAuth({
   redis, credential, username,
+  reauthenticate = (client, token) => client.auth(username, token),
+  afterConnect = async () => {},
   now = Date.now, schedule = setTimeout, cancel = clearTimeout,
   onError = err => console.error('Redis managed identity refresh failed:', err.message),
 }) {
@@ -34,8 +36,9 @@ function createManagedIdentityAuth({
     redis.options.password = token.token;
     if (redis.status === 'wait' || redis.status === 'end') {
       await redis.connect();
+      await afterConnect(redis);
     } else {
-      await redis.auth(username, token.token);
+      await reauthenticate(redis, token.token);
     }
     expiresAt = token.expiresOnTimestamp;
     cancel(expiryTimer);

@@ -98,9 +98,19 @@ async function restoreJobs() {
   if (restored > 0) console.log(`Restored ${restored} cron trigger(s)`);
 }
 
-function startEngine() {
-  redisSub.subscribe(expirationChannel).catch(err => {
-    console.error('Cron subscription failed:', err.message);
+async function startEngine(onAvailabilityChange = () => {}) {
+  let started = false;
+  redisSub.on('close', () => {
+    if (started) onAvailabilityChange(false);
+  });
+  redisSub.on('ready', () => {
+    if (!started) return;
+    redisSub.subscribe(expirationChannel).then(() => {
+      onAvailabilityChange(redisSub.status === 'ready');
+    }).catch(err => {
+      onAvailabilityChange(false);
+      console.error('Cron subscription failed:', err.message);
+    });
   });
   redisSub.on('message', (channel, expiredKey) => {
     if (channel === expirationChannel) {
@@ -110,9 +120,12 @@ function startEngine() {
     }
   });
 
-  restoreJobs().then(() => {
-    console.log('Cron engine started');
-  }).catch(err => console.error('Cron engine startup failed:', err.message));
+  await redisSub.subscribe(expirationChannel);
+  await restoreJobs();
+  if (redisSub.status !== 'ready') throw new Error('Cron subscriber disconnected during startup');
+  started = true;
+  onAvailabilityChange(true);
+  console.log('Cron engine started');
 }
 
 module.exports = { startEngine, scheduleJob, executeJob, TRIGGER_PREFIX, JOB_PREFIX, LOG_PREFIX };

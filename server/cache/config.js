@@ -13,9 +13,6 @@ function readConfig(env = process.env) {
         env.REDIS_TLS !== 'true') {
       throw new Error('managedRedis requires REDIS_HOST, REDIS_PORT, managed identity principal ID in REDIS_USERNAME and REDIS_TLS=true');
     }
-    if (env.ENABLE_ADMIN_FEATURES === 'true') {
-      throw new Error('Privileged demos require trusted local REDIS_URL mode, not managedRedis mode');
-    }
     return {
       mode: 'managed-identity',
       host: env.REDIS_HOST,

@@ -201,17 +201,27 @@ function CacheExplorer() {
 
 export default function App() {
   const [stats, setStats] = useState({ usedMemory: '0', peakMemory: '0', connectedClients: 0, leaderboardSize: 0 });
-  const [adminFeaturesEnabled, setAdminFeaturesEnabled] = useState(false);
+  const [features, setFeatures] = useState({ redisCliEnabled: false, cronEnabled: false });
   const [featureError, setFeatureError] = useState('');
 
   useEffect(() => {
-    fetch('/api/features')
-      .then(res => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await fetch('/api/features');
         if (!res.ok) throw new Error('Could not load feature configuration');
-        return res.json();
-      })
-      .then(data => setAdminFeaturesEnabled(data.adminFeaturesEnabled))
-      .catch(err => setFeatureError(err.message));
+        const data = await res.json();
+        if (active) {
+          setFeatures(data);
+          setFeatureError('');
+        }
+      } catch (err) {
+        if (active) setFeatureError(err.message);
+      }
+    };
+    load();
+    const timer = setInterval(load, 3000);
+    return () => { active = false; clearInterval(timer); };
   }, []);
 
   useEffect(() => {
@@ -243,10 +253,12 @@ export default function App() {
 
       <div className="full-panels">
         <CacheExplorer />
-        {adminFeaturesEnabled ? <><CronJobs /><RedisCli /></> : (
+        {features.cronEnabled && <CronJobs />}
+        {features.redisCliEnabled && <RedisCli />}
+        {(!features.cronEnabled || !features.redisCliEnabled) && (
           <div className="panel">
             <h2>Cron Engine / Redis CLI</h2>
-            <p>{featureError || 'Privileged demos are disabled by default. See the README for trusted local use.'}</p>
+            <p>{featureError || `${!features.cronEnabled ? 'Cron is disabled or unavailable. ' : ''}${!features.redisCliEnabled ? 'Redis CLI is disabled. ' : ''}See the README for trusted use.`}</p>
           </div>
         )}
       </div>

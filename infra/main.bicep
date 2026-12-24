@@ -15,6 +15,9 @@ param cacheLocation string = 'westus2'
 @description('Azure Managed Redis SKU. Check capacity and pricing; no automatic larger-SKU fallback.')
 param cacheSku string = 'Balanced_B0'
 
+@description('Grant additional Redis permissions for explicitly enabled cron. Restrict app visitors first; cron can execute shell commands.')
+param enableCronPermissions bool = false
+
 @description('Source to authorize separately after provisioning; no GitHub credentials belong in this template.')
 param repository string = 'nirmash/embr-cache-template'
 
@@ -66,7 +69,7 @@ resource access 'Microsoft.Cache/redisEnterprise/databases/accessPolicyAssignmen
   name: 'pulseboard'
   properties: {
     accessPolicyName: 'default'
-    accessString: '+ping +echo +auth +hello +client|setinfo +client|setname +info +exists +get +set +setex +ttl +incr +del +keys +zadd +zrevrange +zrevrank +zincrby +zrem +zcard ~leaderboard ~counter:* ~demo:*'
+    accessString: '+ping +echo +auth +hello +client|setinfo +client|setname +info +exists +get +set +setex +ttl +incr +del +keys +type +pttl +zadd +zrevrange +zrevrank +zincrby +zrem +zcard ~leaderboard ~counter:* ~demo:*${enableCronPermissions ? ' +subscribe +unsubscribe +hgetall +hset +lpush +ltrim +lrange ~cron:* &__keyevent@0__:expired' : ''}'
     user: {
       objectId: app.identity.principalId
     }
