@@ -117,14 +117,17 @@ CACHE='<new-managed-redis-name>'
 LOCATION=westus2
 CACHE_LOCATION=westus2  # Optional: e.g. westus3 if capacity is available there.
 CACHE_SKU=Balanced_B0  # Optional: e.g. Balanced_B1 after reviewing pricing.
+ENABLE_CRON=false  # Set true only after restricting app access.
 REPOSITORY=nirmash/embr-cache-template
-BRANCH=copilot/pulseboard-builder-migration
+BRANCH=main  # For pre-merge testing, use copilot/cron-keyspace-notifications.
+
+case "$ENABLE_CRON" in true|false) ;; *) echo 'ENABLE_CRON must be true or false' >&2; exit 1 ;; esac
 
 az deployment group what-if \
   --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep \
   --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
-    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" \
+    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" enableCronPermissions="$ENABLE_CRON" \
     repository="$REPOSITORY" branch="$BRANCH"
 
 # Run only after reviewing the planned resources, costs and permissions.
@@ -132,13 +135,14 @@ az deployment group create \
   --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep \
   --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
-    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" \
+    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" enableCronPermissions="$ENABLE_CRON" \
     repository="$REPOSITORY" branch="$BRANCH"
 ```
 
-For a new deployment with cron Redis permissions and expiration notifications,
-add `enableCronPermissions=true` to both commands. The separate runtime flag
-`ENABLE_CRON_ENGINE=true` is still required; restrict app access first.
+For a new deployment, `ENABLE_CRON=true` provisions cron Redis permissions and
+expiration notifications (`Ex`). The separate Builder runtime variable
+`ENABLE_CRON_ENGINE=true` and an app redeployment are still required; restrict
+app access first.
 
 **Provisioning is not source authorization or application deployment.** The
 template deliberately creates a source-free Builder resource and outputs the
@@ -202,30 +206,47 @@ database settings. Never use complete deployment mode here. Confirm the app's
 current system-assigned principal ID and existing policy before applying it. For
 example:
 
+Set `ENABLE_CRON=true` to opt in to the following existing-cache steps; the
+default `false` skips them. Review the policy what-if before running the create
+command. These commands require Azure CLI and Python 3.
+
 ```bash
+ENABLE_CRON=false  # Set true only after restricting app access.
 PRINCIPAL_ID='<builder-app-system-assigned-principal-object-id>'
 
-az deployment group what-if \
-  --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
-  --template-file infra/redis-permissions.bicep \
-  --parameters cacheName="$CACHE" principalId="$PRINCIPAL_ID" enableCronPermissions=true
-
-# Apply only after reviewing the assignment and restricting app access.
-az deployment group create \
-  --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
-  --template-file infra/redis-permissions.bicep \
-  --parameters cacheName="$CACHE" principalId="$PRINCIPAL_ID" enableCronPermissions=true
+case "$ENABLE_CRON" in true|false) ;; *) echo 'ENABLE_CRON must be true or false' >&2; exit 1 ;; esac
+if [ "$ENABLE_CRON" = true ]; then
+  az deployment group what-if \
+    --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+    --template-file infra/redis-permissions.bicep \
+    --parameters cacheName="$CACHE" principalId="$PRINCIPAL_ID" enableCronPermissions=true
+fi
 ```
 
-Omit `enableCronPermissions=true` to restore the template's console/dashboard
-ACL without cron permissions. These commands do not configure keyspace
-notifications. For an existing cache, use Azure Portal **Advanced settings >
-Keyspace notification** and set the event types to include `Ex`, preserving any
-other required event types. Alternatively use a database template containing
-the existing cache and database configuration; an incomplete PUT can overwrite
-other settings. Review the
+After reviewing what-if, run:
+
+```bash
+if [ "$ENABLE_CRON" = true ]; then
+  az deployment group create \
+    --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+    --template-file infra/redis-permissions.bicep \
+    --parameters cacheName="$CACHE" principalId="$PRINCIPAL_ID" enableCronPermissions=true
+  ./scripts/enable-keyspace-notifications.sh "$SUBSCRIPTION" "$RESOURCE_GROUP" "$CACHE"
+  echo 'Set Builder runtime ENABLE_CRON_ENGINE=true and redeploy the app.'
+fi
+```
+
+The script reads the existing database properties and PUTs them back with
+`notifyKeyspaceEvents=Ex`, then waits up to 30 minutes and verifies the value.
+It replaces the existing event types: if others are needed, pass the complete
+desired event string as a fourth argument (for example `KEA`), including `E` and
+`x` for cron. Do not change the database concurrently; a full PUT can overwrite
+changes made after the initial read. Review the
 [Azure Managed Redis notification guide](https://learn.microsoft.com/azure/redis/enable-redis-keyspace-notifications)
-before making changes.
+before making changes. Alternatively, configure event types in Azure Portal
+**Advanced settings > Keyspace notification**. To remove cron permissions,
+run the policy-only template with `enableCronPermissions=false`; that does not
+change notification settings or the app runtime flag.
 
 ### Connect an existing cache
 

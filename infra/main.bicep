@@ -25,7 +25,7 @@ param notifyKeyspaceEvents string = enableCronPermissions ? 'Ex' : ''
 param repository string = 'nirmash/embr-cache-template'
 
 @description('The GitHub branch to connect after provisioning.')
-param branch string = 'copilot/pulseboard-builder-migration'
+param branch string = 'main'
 
 resource cache 'Microsoft.Cache/redisEnterprise@2026-09-01' = {
   name: cacheName
