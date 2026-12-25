@@ -60,7 +60,7 @@ cache configuration rather than silently using localhost.
 
 ### Provision a new dev/test environment with Bicep
 
-[`infra/main.bicep`](infra/main.bicep) creates a **new** Builder app with a
+[`infra/main.bicep`](infra/main.bicep) is **create-only**: it creates a **new** Builder app with a
 system-assigned identity, a dedicated Azure Managed Redis instance and a
 `managedRedis` Connection. Redis defaults to Balanced B0 in West US 2, with no
 high availability, TLS 1.2, port 10000, disabled access keys and the **NoCluster** policy supported by this
@@ -85,25 +85,29 @@ another reason to use only a dedicated disposable cache. With no saved scaling
 policy, Builder defaults to zero to one HTTP replica and keeps the idle timeout.
 The optional `enableCronPermissions` Bicep parameter defaults to `false`. Setting
 it to `true` grants the extra cron hash/list commands, `cron:*` keys and the
-database-0 expiration channel to the app identity. This is separate from the
-runtime feature flag and does not itself enable cron or configure notifications.
-Review the changed data policy carefully: anyone allowed to use the console can
-then alter cron jobs. Updating this template can also alter other resources;
-never rerun it over an existing configured app without reviewing the full diff.
+database-0 expiration channel to the app identity. For a new cache, it also
+defaults `notifyKeyspaceEvents` to `Ex`; otherwise that parameter defaults to
+an empty string. You can explicitly set it to the desired notification event
+string. These settings do not enable the runtime cron feature flag. Review the
+data policy carefully: anyone allowed to use the console can then alter cron
+jobs.
 
 Prerequisites: Azure CLI with Bicep support, an explicitly chosen subscription,
 an existing dev/test resource group, and permission to create Builder/Managed
 Redis resources, enable the app's managed identity and assign Redis data access.
-Use unique **new** app/cache names. Review the what-if; do not apply this template
-over an existing configured app or unrelated cache.
+Use unique **new** app/cache names. Review the what-if; **do not rerun this
+template over an existing configured app**, even after a partial deployment.
+Its Builder PUTs can remove GitHub source settings and runtime variables. Use
+the Redis-only update procedure below for an existing deployment.
 
 The template first creates the source-free app with its system identity, then
 grants that principal access to Redis and saves the Connection in a dependent
 nested deployment. The second app PUT repeats the system-assigned identity;
 it is intended only for the new app created by this template, not for updating
 an app that already has source, variables, other connections or user identities.
-Review partial deployment results before retrying: creating the app or cache can
-succeed even if a later identity or Connection operation fails.
+Creating the app or cache can succeed even if a later identity or Connection
+operation fails. Inspect partial results and recover the affected resources
+individually; do not retry the whole create-only template.
 
 ```bash
 SUBSCRIPTION='<subscription-id>'
@@ -113,14 +117,17 @@ CACHE='<new-managed-redis-name>'
 LOCATION=westus2
 CACHE_LOCATION=westus2  # Optional: e.g. westus3 if capacity is available there.
 CACHE_SKU=Balanced_B0  # Optional: e.g. Balanced_B1 after reviewing pricing.
+ENABLE_CRON=false  # Set true only after restricting app access.
 REPOSITORY=nirmash/embr-cache-template
-BRANCH=copilot/pulseboard-builder-migration
+BRANCH=main  # For pre-merge testing, use copilot/cron-keyspace-notifications.
+
+case "$ENABLE_CRON" in true|false) ;; *) echo 'ENABLE_CRON must be true or false' >&2; exit 1 ;; esac
 
 az deployment group what-if \
   --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep \
   --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
-    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" \
+    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" enableCronPermissions="$ENABLE_CRON" \
     repository="$REPOSITORY" branch="$BRANCH"
 
 # Run only after reviewing the planned resources, costs and permissions.
@@ -128,9 +135,14 @@ az deployment group create \
   --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep \
   --parameters appName="$APP" cacheName="$CACHE" location="$LOCATION" \
-    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" \
+    cacheLocation="$CACHE_LOCATION" cacheSku="$CACHE_SKU" enableCronPermissions="$ENABLE_CRON" \
     repository="$REPOSITORY" branch="$BRANCH"
 ```
+
+For a new deployment, `ENABLE_CRON=true` provisions cron Redis permissions and
+expiration notifications (`Ex`). The separate Builder runtime variable
+`ENABLE_CRON_ENGINE=true` and an app redeployment are still required; restrict
+app access first.
 
 **Provisioning is not source authorization or application deployment.** The
 template deliberately creates a source-free Builder resource and outputs the
@@ -177,11 +189,64 @@ The template follows the
 [managed identity guide](https://builder.appservice.azure.com/docs/guides/managed-identity/),
 [Azure Managed Redis clustering guide](https://learn.microsoft.com/azure/redis/choose-clustering-policy)
 and [Entra authentication guide](https://learn.microsoft.com/azure/redis/entra-for-authentication).
-It uses the `2026-09-01-preview` Builder API and `2026-05-01-preview` Redis
-custom-ACL assignment API. Some Bicep releases lack Builder preview type metadata
-(BCP081); compilation alone cannot validate that provider's complete schema.
-Neither template deployment nor a hosted managed-identity connection has been
-executed as part of this repository change.
+It uses the `2026-09-01-preview` Builder API, `2026-02-01-preview` Redis
+database API and `2026-05-01-preview` Redis custom-ACL assignment API. Some
+Bicep releases lack Builder preview type metadata (BCP081); compilation alone
+cannot validate that provider's complete schema.
+Verify the selected API versions and behavior in your own subscription.
+
+### Update Redis permissions on an existing deployment
+
+Do not rerun `infra/main.bicep`. The separate
+[`infra/redis-permissions.bicep`](infra/redis-permissions.bicep) targets only
+the named cache's `default/pulseboard` access-policy assignment. It **replaces
+that assignment's ACL and principal** with the template values; in the default
+incremental deployment mode it does not update the Builder app, cache or
+database settings. Never use complete deployment mode here. Confirm the app's
+current system-assigned principal ID and existing policy before applying it. For
+example:
+
+Set `ENABLE_CRON=true` to opt in to the following existing-cache steps; the
+default `false` skips them. Review the policy what-if before running the create
+command. These commands require Azure CLI and Python 3.
+
+```bash
+ENABLE_CRON=false  # Set true only after restricting app access.
+PRINCIPAL_ID='<builder-app-system-assigned-principal-object-id>'
+
+case "$ENABLE_CRON" in true|false) ;; *) echo 'ENABLE_CRON must be true or false' >&2; exit 1 ;; esac
+if [ "$ENABLE_CRON" = true ]; then
+  az deployment group what-if \
+    --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+    --template-file infra/redis-permissions.bicep \
+    --parameters cacheName="$CACHE" principalId="$PRINCIPAL_ID" enableCronPermissions=true
+fi
+```
+
+After reviewing what-if, run:
+
+```bash
+if [ "$ENABLE_CRON" = true ]; then
+  az deployment group create \
+    --subscription "$SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+    --template-file infra/redis-permissions.bicep \
+    --parameters cacheName="$CACHE" principalId="$PRINCIPAL_ID" enableCronPermissions=true
+  ./scripts/enable-keyspace-notifications.sh "$SUBSCRIPTION" "$RESOURCE_GROUP" "$CACHE"
+  echo 'Set Builder runtime ENABLE_CRON_ENGINE=true and redeploy the app.'
+fi
+```
+
+The script reads the existing database properties and PUTs them back with
+`notifyKeyspaceEvents=Ex`, then waits up to 30 minutes and verifies the value.
+It replaces the existing event types: if others are needed, pass the complete
+desired event string as a fourth argument (for example `KEA`), including `E` and
+`x` for cron. Do not change the database concurrently; a full PUT can overwrite
+changes made after the initial read. Review the
+[Azure Managed Redis notification guide](https://learn.microsoft.com/azure/redis/enable-redis-keyspace-notifications)
+before making changes. Alternatively, configure event types in Azure Portal
+**Advanced settings > Keyspace notification**. To remove cron permissions,
+run the policy-only template with `enableCronPermissions=false`; that does not
+change notification settings or the app runtime flag.
 
 ### Connect an existing cache
 
@@ -289,11 +354,12 @@ HTTP **PUT** or shell action and reschedule it. Redis must have
 `__keyevent@<selected-db>__:expired`, hash/list commands and trigger writes.
 `REDIS_CONFIGURE_NOTIFICATIONS=true` attempts `CONFIG SET notify-keyspace-events Ex`
 only in URL mode for disposable local Redis. It is off by default. Azure Managed
-Redis disables `CONFIG SET`; configure `notifyKeyspaceEvents` as `Ex` in the
-database resource or its Azure Portal Advanced settings instead. Follow the
+Redis disables `CONFIG SET`; configure `notifyKeyspaceEvents` to include `Ex` in
+the database resource or its Azure Portal Advanced settings instead. Follow the
 [Azure Managed Redis notification guide](https://learn.microsoft.com/azure/redis/enable-redis-keyspace-notifications)
 and preserve the existing cache/database configuration when updating it.
-This option replaces that Redis setting, so never use it on a shared service.
+Automatic `CONFIG SET` replaces the entire Redis setting, so never use it on a
+shared service.
 Denied configuration/subscription is logged; basic cache features can still work,
 but cron requires separate verification. Events can be lost during disconnects,
 including subscriber token refresh; multiple app replicas can execute a job more
