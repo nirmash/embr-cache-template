@@ -68,7 +68,7 @@ async function initializeSubscriber() {
 
 async function enableKeyspaceNotifications() {
   if (config.mode === 'managed-identity') {
-    console.log('Managed Redis notifications must be configured on the database; CONFIG SET is not supported');
+    console.log('Managed Redis cron requires database notifyKeyspaceEvents including Ex; CONFIG SET is not supported');
     return;
   }
   if (process.env.REDIS_CONFIGURE_NOTIFICATIONS !== 'true') {
