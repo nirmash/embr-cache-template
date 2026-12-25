@@ -18,6 +18,9 @@ param cacheSku string = 'Balanced_B0'
 @description('Grant additional Redis permissions for explicitly enabled cron. Restrict app visitors first; cron can execute shell commands.')
 param enableCronPermissions bool = false
 
+@description('Redis keyspace notification types for the new database. Defaults to Ex when cron permissions are enabled, otherwise disabled.')
+param notifyKeyspaceEvents string = enableCronPermissions ? 'Ex' : ''
+
 @description('Source to authorize separately after provisioning; no GitHub credentials belong in this template.')
 param repository string = 'nirmash/embr-cache-template'
 
@@ -42,7 +45,7 @@ resource cache 'Microsoft.Cache/redisEnterprise@2026-09-01' = {
   }
 }
 
-resource database 'Microsoft.Cache/redisEnterprise/databases@2026-09-01' = {
+resource database 'Microsoft.Cache/redisEnterprise/databases@2026-02-01-preview' = {
   parent: cache
   name: 'default'
   properties: {
@@ -52,6 +55,7 @@ resource database 'Microsoft.Cache/redisEnterprise/databases@2026-09-01' = {
     evictionPolicy: 'NoEviction'
     port: 10000
     modules: []
+    notifyKeyspaceEvents: notifyKeyspaceEvents
   }
 }
 
@@ -64,16 +68,16 @@ resource app 'Microsoft.Web/builderApps@2026-09-01-preview' = {
   properties: {}
 }
 
-resource access 'Microsoft.Cache/redisEnterprise/databases/accessPolicyAssignments@2026-05-01-preview' = {
-  parent: database
-  name: 'pulseboard'
-  properties: {
-    accessPolicyName: 'default'
-    accessString: '+ping +echo +auth +hello +client|setinfo +client|setname +info +exists +get +set +setex +ttl +incr +del +keys +type +pttl +zadd +zrevrange +zrevrank +zincrby +zrem +zcard ~leaderboard ~counter:* ~demo:*${enableCronPermissions ? ' +subscribe +unsubscribe +hgetall +hset +lpush +ltrim +lrange ~cron:* &__keyevent@0__:expired' : ''}'
-    user: {
-      objectId: app.identity.principalId
-    }
+module access './redis-permissions.bicep' = {
+  name: 'pulseboard-permissions-${uniqueString(deployment().name)}'
+  params: {
+    cacheName: cacheName
+    principalId: app.identity.principalId
+    enableCronPermissions: enableCronPermissions
   }
+  dependsOn: [
+    database
+  ]
 }
 
 module connection './redis-connection.bicep' = {
